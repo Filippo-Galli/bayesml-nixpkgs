@@ -5,10 +5,22 @@ on:
     # Run daily at 05:00 UTC
     - cron: '0 5 * * *'
   workflow_dispatch:
+    inputs:
+      package:
+        description: "Only update this package (leave empty for all)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
   pull-requests: write
+
+env:
+  # nix-update hands the flake source path to a separate nix-instantiate
+  # process. With Determinate Nix's lazy trees that path is virtual and
+  # doesn't exist in /nix/store, so evaluation fails. Disable it.
+  NIX_CONFIG: |
+    lazy-trees = false
 
 jobs:
   discover:
@@ -22,17 +34,25 @@ jobs:
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          extra-conf: |
+            lazy-trees = false
 
       - name: Extract packages from flake
         id: get-pkgs
+        env:
+          ONLY_PACKAGE: ${{ inputs.package }}
         run: |
-          # Dynamically get all packages declared in the flake
-          PKGS=$(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames)
+          if [ -n "$ONLY_PACKAGE" ]; then
+            PKGS=$(jq -cn --arg p "$ONLY_PACKAGE" '[$p]')
+          else
+            PKGS=$(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames)
+          fi
           echo "Discovered packages: $PKGS"
           echo "packages=$PKGS" >> "$GITHUB_OUTPUT"
 
-  check-and-update:
-    name: Check update for ${{ matrix.package }}
+  update:
+    name: Update ${{ matrix.package }}
     needs: discover
     runs-on: ubuntu-latest
     strategy:
@@ -47,56 +67,67 @@ jobs:
         uses: DeterminateSystems/nix-installer-action@v23
         with:
           extra-conf: |
+            lazy-trees = false
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
-      # 1. Cheap check: bump version + hash only (no build)
-      - name: Check for new release
-        id: update
-        run: |
-          OLD_VERSION=$(nix eval --raw ".#packages.x86_64-linux.${{ matrix.package }}.version" 2>/dev/null || echo "unknown")
-
-          # Run nix-update; if package has no releases/tags (e.g. unversioned git snapshot), continue gracefully
-          if nix run nixpkgs#nix-update -- --flake "${{ matrix.package }}"; then
-            NEW_VERSION=$(nix eval --raw ".#packages.x86_64-linux.${{ matrix.package }}.version" 2>/dev/null || echo "unknown")
-            if [ "$OLD_VERSION" != "$NEW_VERSION" ] && [ "$NEW_VERSION" != "unknown" ]; then
-              echo "updated=true" >> "$GITHUB_OUTPUT"
-              echo "old_version=$OLD_VERSION" >> "$GITHUB_OUTPUT"
-              echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-            else
-              echo "updated=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "nix-update was skipped or unsupported for ${{ matrix.package }}"
-            echo "updated=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # 2. Only build and test if an update was found
       - name: Set up Magic Nix Cache
-        if: steps.update.outputs.updated == 'true'
         uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
           use-flakehub: false
 
+      # 1. Bump version + hash (no build yet)
+      - name: Run nix-update
+        id: update
+        run: |
+          OLD=$(nix eval --raw ".#packages.x86_64-linux.${{ matrix.package }}.version" 2>/dev/null || echo "unknown")
+
+          set +e
+          OUT=$(nix run nixpkgs#nix-update -- --flake "${{ matrix.package }}" 2>&1)
+          RC=$?
+          set -e
+          echo "$OUT"
+
+          if [ $RC -ne 0 ]; then
+            echo "::error title=nix-update failed::${{ matrix.package }} (see log above)"
+            exit 1
+          fi
+
+          NEW=$(nix eval --raw ".#packages.x86_64-linux.${{ matrix.package }}.version" 2>/dev/null || echo "unknown")
+
+          if [ "$OLD" != "$NEW" ] && [ "$NEW" != "unknown" ]; then
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "old=$OLD"     >> "$GITHUB_OUTPUT"
+            echo "new=$NEW"     >> "$GITHUB_OUTPUT"
+          else
+            echo "${{ matrix.package }} is already up to date ($OLD)"
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 2. Build only if an update was found; a failure doesn't block the PR
       - name: Build & test updated package
+        id: build
         if: steps.update.outputs.updated == 'true'
+        continue-on-error: true
         run: nix build ".#${{ matrix.package }}" --print-build-logs
 
-      # 3. Open Pull Request
+      # 3. Open (or update) the PR
       - name: Create Pull Request
         if: steps.update.outputs.updated == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "${{ matrix.package }}: ${{ steps.update.outputs.old_version }} -> ${{ steps.update.outputs.new_version }}"
-          title: "${{ matrix.package }}: ${{ steps.update.outputs.old_version }} -> ${{ steps.update.outputs.new_version }}"
+          token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          commit-message: "${{ matrix.package }}: ${{ steps.update.outputs.old }} -> ${{ steps.update.outputs.new }}"
+          title: "${{ matrix.package }}: ${{ steps.update.outputs.old }} -> ${{ steps.update.outputs.new }}"
           body: |
-            Automated update of `${{ matrix.package }}` from `${{ steps.update.outputs.old_version }}` to `${{ steps.update.outputs.new_version }}`.
+            Automated update of `${{ matrix.package }}` from `${{ steps.update.outputs.old }}` to `${{ steps.update.outputs.new }}`.
 
             - Updated `version` and `hash` in `pkgs/${{ matrix.package }}/default.nix`.
-            - Verified package build and test suite with `nix build`.
-          branch: "auto-update/${{ matrix.package }}-${{ steps.update.outputs.new_version }}"
+            - Build result (`nix build`): **${{ steps.build.outcome }}**
+          # One branch per package: a newer release updates the same PR
+          branch: "auto-update/${{ matrix.package }}"
           delete-branch: true
+          assignees: Filippo-Galli
           labels: |
             automated
             update
-          assignees: Filippo-Galli
+            ${{ steps.build.outcome == 'success' && 'build-ok' || 'build-failed' }}
