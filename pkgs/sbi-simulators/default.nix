@@ -6,6 +6,7 @@
   numpy,
   pyro-ppl,
   pytestCheckHook,
+  scikit-learn,
   scipy,
   setuptools,
   torch,
@@ -13,14 +14,14 @@
 }:
 buildPythonPackage (finalAttrs: {
   pname = "sbi-simulator";
-  version = "0.3.1";
+  version = "0.3.2";
   pyproject = true;
 
   src = fetchFromGitHub {
     owner = "Filippo-Galli";
     repo = "sbi-simulators";
     tag = "v${finalAttrs.version}";
-    sha256 = "00fqxdw7kphkjhd5cqmwa3jz9hn4wy4r4hcycdf3mbrbcjs21bp2";
+    sha256 = "sha256-nLjSJVAboUxD/VkYEqtZsqzy6DSO2TPUIeu1C0ojUF8=";
   };
 
   build-system = [
@@ -42,6 +43,7 @@ buildPythonPackage (finalAttrs: {
 
   nativeCheckInputs = [
     pytestCheckHook
+    scikit-learn
   ];
 
   meta = {
