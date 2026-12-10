@@ -25,14 +25,14 @@
 }:
 buildPythonPackage (finalAttrs: {
   pname = "sbi";
-  version = "0.27.0";
+  version = "0.28.0";
   __structuredAttrs = true;
 
   src = fetchFromGitHub {
     owner = "sbi-dev";
     repo = "sbi";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-a6T7xa7zXr7rhNV3wikE/yrXSNhJ4PDRa/EF0+/CudA=";
+    hash = "sha256-yYab+PNFdtlqCnCYrEoEtuFFM07s0Q7WzOc9j4b7BP8=";
   };
 
   pyproject = true;
