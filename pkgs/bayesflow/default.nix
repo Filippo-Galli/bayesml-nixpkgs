@@ -23,14 +23,14 @@
 }:
 buildPythonPackage (finalAttrs: {
   pname = "bayesflow";
-  version = "2.1.0";
+  version = "2.1.1";
   __structuredAttrs = true;
 
   src = fetchFromGitHub {
     owner = "bayesflow-org";
     repo = "bayesflow";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-ubnr/e0ciJyV8R56hoPm/ztae6dj/jpI1KC5avRtPUU=";
+    hash = "sha256-RBmZpSGtCBzoVJSz8uQ7HbVjXvIS0jz3QVxVjv6mUsQ=";
   };
 
   pyproject = true;
